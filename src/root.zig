@@ -13,6 +13,10 @@ pub fn runSolution(io: Io, allocator: Allocator, year: u16, day: u16) !void {
             const Year = @import("2025/year.zig");
             try runYear(io, allocator, Year, 2025, day);
         },
+        2026 => {
+            const Year = @import("2026/year.zig");
+            try runYear(io, allocator, Year, 2026, day);
+        },
         else => {
             return error.YearNotImplemented;
         },
