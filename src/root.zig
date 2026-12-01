@@ -1,16 +1,17 @@
 //! By convention, root.zig is the root source file when making a library.
 const std = @import("std");
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-pub fn runSolution(allocator: Allocator, year: u16, day: u16) !void {
+pub fn runSolution(io: Io, allocator: Allocator, year: u16, day: u16) !void {
     switch (year) {
         2019 => {
             const Year = @import("2019/year.zig");
-            try runYear(allocator, Year, 2019, day);
+            try runYear(io, allocator, Year, 2019, day);
         },
         2025 => {
             const Year = @import("2025/year.zig");
-            try runYear(allocator, Year, 2025, day);
+            try runYear(io, allocator, Year, 2025, day);
         },
         else => {
             return error.YearNotImplemented;
@@ -63,7 +64,7 @@ pub const Solution = struct {
     }
 };
 
-fn runYear(allocator: Allocator, Year: type, year: u16, day: u16) !void {
+fn runYear(io: Io, allocator: Allocator, Year: type, year: u16, day: u16) !void {
     switch (day) {
         inline 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 => |d| {
             const day_name = comptime std.fmt.comptimePrint("day{}", .{d});
@@ -74,20 +75,20 @@ fn runYear(allocator: Allocator, Year: type, year: u16, day: u16) !void {
                 var filename_buffer: [20]u8 = undefined;
                 const filename = std.fmt.bufPrint(&filename_buffer, "input/{}/day{}.txt", .{ year, d }) catch @panic("filename buffer too small");
 
-                const file = try std.fs.cwd().openFile(filename, .{ .mode = .read_only });
-                defer file.close();
+                const file = try Io.Dir.cwd().openFile(io, filename, .{ .mode = .read_only });
+                defer file.close(io);
                 var file_buffer: [4096]u8 = undefined;
-                var reader = file.readerStreaming(&file_buffer);
+                var reader = file.readerStreaming(io, &file_buffer);
 
                 var stdout_buffer: [4096]u8 = undefined;
-                var stdout = std.fs.File.stdout().writerStreaming(&stdout_buffer);
+                var stdout = Io.File.stdout().writerStreaming(io, &stdout_buffer);
                 var solution = Solution{
                     .writer = &stdout.interface,
                 };
 
                 const type_info = @typeInfo(@TypeOf(runnable_day.run));
 
-                if (type_info.@"fn".params.len == 3) {
+                if (type_info.@"fn".param_types.len == 3) {
                     try runnable_day.run(allocator, &reader.interface, &solution);
                 } else {
                     comptime var day_instance = runnable_day{};
@@ -103,5 +104,5 @@ fn runYear(allocator: Allocator, Year: type, year: u16, day: u16) !void {
 }
 
 test {
-    std.testing.refAllDeclsRecursive(@This());
+    std.testing.refAllDecls(@This());
 }

@@ -1,8 +1,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+
 const root = @import("../root.zig");
 const Solution = root.Solution;
-
 const testing = @import("../testing.zig");
 
 const TOTAL_ORE_AVAILABLE: u64 = 1_000_000_000_000;
@@ -151,7 +151,7 @@ const Recipes = struct {
             }
 
             const recipe = self.map.get(req.name) orelse return error.MissingRecipe;
-            var spare_amount_entry = try spares.getOrPutValue(req.name, 0);
+            const spare_amount_entry = try spares.getOrPutValue(req.name, 0);
             const spare_amount = spare_amount_entry.value_ptr;
 
             if (spare_amount.* >= req.amount) {

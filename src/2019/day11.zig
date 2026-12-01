@@ -1,8 +1,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+
 const root = @import("../root.zig");
 const Solution = root.Solution;
-
 const testing = @import("../testing.zig");
 const Intcode = @import("Intcode.zig");
 

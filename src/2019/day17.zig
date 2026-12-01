@@ -1,8 +1,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+
 const root = @import("../root.zig");
 const Solution = root.Solution;
-
 const testing = @import("../testing.zig");
 const Intcode = @import("./Intcode.zig");
 
@@ -190,7 +190,7 @@ const Scaffolding = struct {
                 x = 0;
                 y += 1;
             } else {
-                const tile: Tile = @enumFromInt(output);
+                const tile: Tile = @fromBackingInt(@intCast(output));
                 try tile_map.put(.{ .x = x, .y = y }, tile);
 
                 if (tile.isRobot()) {
@@ -215,8 +215,8 @@ const Scaffolding = struct {
         var current = self.robot_position;
 
         var direction: Direction = undefined;
-        inline for (@typeInfo(Direction).@"enum".fields) |dir_field| {
-            const dir: Direction = @enumFromInt(dir_field.value);
+        inline for (@typeInfo(Direction).@"enum".field_values) |dir_field_value| {
+            const dir: Direction = @fromBackingInt(@intCast(dir_field_value));
             if (self.tile_map.get(current.next(dir)) orelse Tile.Empty == Tile.Scaffold) {
                 direction = dir;
                 break;
@@ -284,7 +284,7 @@ const Scaffolding = struct {
             for (0..@intCast(max_x - min_x + 1)) |xx| {
                 const x = min_x + @as(i32, @intCast(xx));
                 const tile = self.tile_map.get(.{ .x = x, .y = y }) orelse Tile.Empty;
-                std.debug.print("{c}", .{@as(u8, @intFromEnum(tile))});
+                std.debug.print("{c}", .{@as(u8, @backingInt(tile))});
             }
             std.debug.print("\n", .{});
         }

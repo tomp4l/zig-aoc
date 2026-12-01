@@ -37,7 +37,7 @@ pub fn parseAny(allocator: Allocator, parser: anytype, input: *std.Io.Reader, de
     const T = ParseReturnType(@TypeOf(parser));
     const ParserType = @TypeOf(parser);
     const needs_alloc = switch (@typeInfo(ParserType)) {
-        .@"fn" => |f| f.params.len == 2,
+        .@"fn" => |f| f.param_types.len == 2,
         else => return error.InvalidParserFunctionType,
     };
 
