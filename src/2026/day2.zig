@@ -39,6 +39,7 @@ pub fn run(gpa: Allocator, input: *std.Io.Reader, solution: *Solution) !void {
 fn parse(allocator: Allocator, input: *std.Io.Reader) ![]Colour {
     var buffer: [1024]u8 = undefined;
     var colours: std.ArrayList(Colour) = .empty;
+    defer colours.deinit(allocator);
     while (true) {
         const bytes = try input.readSliceShort(&buffer);
         if (bytes == 0) break;
@@ -50,49 +51,35 @@ fn parse(allocator: Allocator, input: *std.Io.Reader) ![]Colour {
     return colours.toOwnedSlice(allocator);
 }
 
-fn colourAt(index: usize) Colour {
-    return @fromBackingInt(@intCast(index % Colour.size));
-}
-
 fn part1(colours: []const Colour) usize {
     var position: usize = 0;
 
     for (colours) |colour| {
-        position += 1;
-        while (colour != colourAt(position)) {
-            position += 1;
-        }
+        const current = position % Colour.size;
+        const target: usize = @backingInt(colour);
+        const step = (target + Colour.size - current) % Colour.size;
+        position += if (step == 0) Colour.size else step;
     }
     return position;
 }
 
 fn part2(colours: []const Colour) usize {
-    var all_colours: std.EnumSet(Colour) = .initMany(colours);
+    const all_colours: std.EnumSet(Colour) = .initMany(colours);
 
     var buffer: [Colour.size]Colour = undefined;
     var order: std.ArrayList(Colour) = .initBuffer(&buffer);
-    var best_distance: usize = 0;
 
-    while (true) {
-        var iter = all_colours.iterator();
-        var best = iter.next() orelse break;
-        order.appendAssumeCapacity(best);
-        best_distance = part1(order.items);
-
-        while (iter.next()) |c| {
-            order.items[order.items.len - 1] = c;
-            const distance = part1(order.items);
-            if (distance > best_distance) {
-                best_distance = distance;
-                best = c;
-            }
+    if (all_colours.contains(.red)) {
+        order.appendAssumeCapacity(.red);
+    }
+    inline for (1..Colour.size) |i| {
+        const colour: Colour = @fromBackingInt(Colour.size - i);
+        if (all_colours.contains(colour)) {
+            order.appendAssumeCapacity(colour);
         }
-
-        order.items[order.items.len - 1] = best;
-        all_colours.remove(best);
     }
 
-    return best_distance + Colour.size * (colours.len - order.items.len);
+    return part1(order.items) + Colour.size * (colours.len - order.items.len);
 }
 
 test "example" {
@@ -118,11 +105,4 @@ test "part2" {
     try std.testing.expectEqual(55, part2(try parse(allocator, &reader)));
     reader = std.Io.Reader.fixed("roygbvroygbvroygbv");
     try std.testing.expectEqual(103, part2(try parse(allocator, &reader)));
-}
-
-test "colour" {
-    try std.testing.expectEqual(Colour.red, colourAt(0));
-    try std.testing.expectEqual(Colour.orange, colourAt(1));
-    try std.testing.expectEqual(Colour.violet, colourAt(5));
-    try std.testing.expectEqual(Colour.red, colourAt(6));
 }
