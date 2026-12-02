@@ -1,6 +1,7 @@
 const std = @import("std");
-const root = @import("root.zig");
 const testing = std.testing;
+
+const root = @import("root.zig");
 
 pub const TestSolution = struct {
     writer: std.Io.Writer.Allocating,
@@ -46,6 +47,8 @@ pub fn assertSolutionOutput(
     var lines = std.mem.splitAny(u8, output_slice, "\n");
     const part1_line = lines.next() orelse
         return error.MissingOutputPart1;
+
+    if (part1_line.len < 8) return error.MissingOutputPart1;
 
     try testing.expectEqualStrings(expected_part1, part1_line[8..]);
 
