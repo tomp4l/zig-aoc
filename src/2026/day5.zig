@@ -45,96 +45,103 @@ const Button = union(enum) {
     }
 };
 
-const Microwave = struct {
-    const DISPLAY_SIZE = 16;
-    limit: usize = 16,
-    display_mem: [DISPLAY_SIZE]u8 = undefined,
-    len: usize = 0,
+fn Microwave(display_size: usize) type {
+    return struct {
+        display_mem: [display_size]u8 = undefined,
+        len: u8 = 0,
 
-    fn reset(self: *Microwave) void {
-        self.display_mem[0] = '0';
-        self.len = 1;
-    }
+        const new: @This() = .{
+            .display_mem = @splat('0'),
+            .len = 1,
+        };
 
-    fn display(self: *const Microwave) []const u8 {
-        return self.display_mem[0..self.len];
-    }
-
-    fn press(self: *Microwave, button: Button) void {
-        const limit = @min(DISPLAY_SIZE, self.limit);
-        switch (button) {
-            .number => |n| {
-                if (self.len >= limit) return;
-                self.display_mem[self.len] = n;
-                self.len += 1;
-            },
-            .divide => |n| {
-                const current = self.value();
-                const new_value = current / n;
-                const v = std.fmt.bufPrint(&self.display_mem, "{}", .{new_value}) catch unreachable;
-                self.len = v.len;
-            },
-            .multiply => |n| {
-                const current = self.value();
-                const new_value = current * n;
-                const backup = self.display_mem;
-                const v = std.fmt.bufPrint(self.display_mem[0..limit], "{}", .{new_value}) catch {
-                    self.display_mem = backup;
-                    return;
-                };
-                self.len = v.len;
-            },
-            .backspace => {
-                if (self.len == 1) {
-                    self.display_mem[0] = '0';
-                } else {
-                    self.len -= 1;
-                }
-            },
-            .octal => {
-                const backup = self.display_mem;
-
-                const v = std.fmt.bufPrint(self.display_mem[0..limit], "{o}", .{self.value()}) catch {
-                    self.display_mem = backup;
-                    return;
-                };
-                self.len = v.len;
-            },
-            .transpose => |t| {
-                for (self.display_mem[0..self.len]) |*v| {
-                    if (v.* == t.from) {
-                        v.* = t.to;
-                    }
-                }
-            },
+        fn display(self: *const @This()) []const u8 {
+            return self.display_mem[0..self.len];
         }
-    }
 
-    fn value(self: Microwave) usize {
-        return std.fmt.parseInt(usize, self.display(), 10) catch unreachable;
-    }
+        fn press(self: *@This(), button: Button) void {
+            switch (button) {
+                .number => |n| {
+                    if (self.len >= display_size) return;
+                    if (self.len == 1 and self.display_mem[0] == '0') {
+                        self.display_mem[0] = n;
+                    } else {
+                        self.display_mem[self.len] = n;
+                        self.len += 1;
+                    }
+                },
+                .divide => |n| {
+                    const current = self.value();
+                    const new_value = current / n;
+                    const v = std.fmt.bufPrint(&self.display_mem, "{}", .{new_value}) catch unreachable;
+                    self.len = @intCast(v.len);
+                },
+                .multiply => |n| {
+                    const current = self.value();
+                    const new_value = current * n;
+                    const backup = self.display_mem;
+                    const v = std.fmt.bufPrint(&self.display_mem, "{}", .{new_value}) catch {
+                        self.display_mem = backup;
+                        return;
+                    };
+                    self.len = @intCast(v.len);
+                },
+                .backspace => {
+                    if (self.len == 1) {
+                        self.display_mem[0] = '0';
+                    } else {
+                        self.len -= 1;
+                    }
+                },
+                .octal => {
+                    const backup = self.display_mem;
 
-    fn set(self: *Microwave, new_value: usize) void {
-        const v = std.fmt.bufPrint(self.display_mem[0..self.limit], "{}", .{new_value}) catch @panic("Value too large");
-        self.len = v.len;
-    }
-};
+                    const v = std.fmt.bufPrint(&self.display_mem, "{o}", .{self.value()}) catch {
+                        self.display_mem = backup;
+                        return;
+                    };
+                    self.len = @intCast(v.len);
+                },
+                .transpose => |t| {
+                    for (self.display_mem[0..self.len]) |*v| {
+                        if (v.* == t.from) {
+                            v.* = t.to;
+                        }
+                    }
+                },
+            }
+        }
+
+        fn value(self: @This()) usize {
+            return std.fmt.parseInt(usize, self.display(), 10) catch unreachable;
+        }
+
+        fn set(self: *@This(), new_value: usize) void {
+            const v = std.fmt.bufPrint(self.display_mem[0..display_size], "{}", .{new_value}) catch @panic("Value too large");
+            self.len = @intCast(v.len);
+        }
+    };
+}
 
 fn part1(allocator: Allocator, buttons: []const Button) !usize {
-    var outcomes: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+    var outcomes: std.AutoArrayHashMapUnmanaged(usize, usize) = .empty;
 
     defer outcomes.deinit(allocator);
-    var microwave: Microwave = .{};
+    var microwave: Microwave(8) = .{};
+    try outcomes.put(allocator, 0, 0);
 
-    inline for (0..3) |size| {
-        var perms: PermutationIterator(size + 1) = .{ .buttons = buttons };
-
-        while (perms.next()) |perm| {
-            microwave.reset();
-            for (perm) |button| {
-                microwave.press(button);
+    var i: usize = 0;
+    while (i < outcomes.count()) : (i += 1) {
+        const number = outcomes.keys()[i];
+        const count = outcomes.values()[i];
+        if (count == 3) break;
+        for (buttons) |button| {
+            microwave.set(number);
+            microwave.press(button);
+            const value = try outcomes.getOrPut(allocator, microwave.value());
+            if (!value.found_existing) {
+                value.value_ptr.* = count + 1;
             }
-            try outcomes.put(allocator, microwave.value(), {});
         }
     }
 
@@ -146,19 +153,20 @@ fn part1(allocator: Allocator, buttons: []const Button) !usize {
 }
 
 fn part2(allocator: Allocator, buttons: []const Button) !usize {
-    var outcomes: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+    var outcomes: std.AutoArrayHashMapUnmanaged(usize, Microwave(4)) = .empty;
 
     defer outcomes.deinit(allocator);
-    var microwave: Microwave = .{ .limit = 4 };
-    try outcomes.put(allocator, 0, {});
+    try outcomes.put(allocator, 0, .new);
 
     var i: usize = 0;
     while (i < outcomes.count()) : (i += 1) {
-        const number = outcomes.keys()[i];
         for (buttons) |button| {
-            microwave.set(number);
+            var microwave = outcomes.values()[i];
             microwave.press(button);
-            try outcomes.put(allocator, microwave.value(), {});
+            const value = try outcomes.getOrPut(allocator, microwave.value());
+            if (!value.found_existing) {
+                value.value_ptr.* = microwave;
+            }
         }
     }
 
@@ -167,53 +175,6 @@ fn part2(allocator: Allocator, buttons: []const Button) !usize {
         total += v;
     }
     return total;
-}
-
-fn PermutationIterator(length: comptime_int) type {
-    if (length <= 0) {
-        @compileError("Length must be positive");
-    }
-    if (length == 1) {
-        return struct {
-            buttons: []const Button,
-            index: usize = 0,
-
-            fn next(self: *@This()) ?[]const Button {
-                if (self.index >= self.buttons.len) {
-                    return null;
-                }
-                defer self.index += 1;
-                return self.buttons[self.index .. self.index + 1];
-            }
-        };
-    }
-
-    return struct {
-        buttons: []const Button,
-        index: usize = 0,
-        inner: ?PermutationIterator(length - 1) = null,
-        last: [length]Button = undefined,
-
-        fn next(self: *@This()) ?[]const Button {
-            if (self.index >= self.buttons.len) {
-                return null;
-            }
-            if (self.inner == null) {
-                self.last[0] = self.buttons[self.index];
-                self.inner = .{ .buttons = self.buttons };
-            }
-
-            const maybe_next_inner = self.inner.?.next();
-            if (maybe_next_inner) |next_inner| {
-                @memcpy(self.last[1..], next_inner);
-                return &self.last;
-            } else {
-                self.index += 1;
-                self.inner = null;
-                return self.next();
-            }
-        }
-    };
 }
 
 pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !void {
@@ -253,34 +214,10 @@ test "button presses" {
     };
 
     for (cases) |case| {
-        var microwave: Microwave = .{};
-        microwave.reset();
+        var microwave: Microwave(8) = .new;
         for (case.buttons) |button| {
             microwave.press(button);
         }
         try std.testing.expectEqual(case.expected, microwave.value());
     }
-}
-
-test "perms" {
-    const buttons: []const Button = &.{ .{ .number = '9' }, .octal, .backspace };
-
-    var perms: PermutationIterator(1) = .{ .buttons = buttons };
-
-    try std.testing.expectEqualSlices(Button, &.{.{ .number = '9' }}, perms.next().?);
-    try std.testing.expectEqualSlices(Button, &.{.octal}, perms.next().?);
-    try std.testing.expectEqualSlices(Button, &.{.backspace}, perms.next().?);
-    try std.testing.expectEqual(null, perms.next());
-
-    var perms2: PermutationIterator(2) = .{ .buttons = buttons };
-
-    try std.testing.expectEqualSlices(Button, &.{ .{ .number = '9' }, .{ .number = '9' } }, perms2.next().?);
-    try std.testing.expectEqualSlices(Button, &.{ .{ .number = '9' }, .octal }, perms2.next().?);
-    try std.testing.expectEqualSlices(Button, &.{ .{ .number = '9' }, .backspace }, perms2.next().?);
-    try std.testing.expectEqualSlices(Button, &.{ .octal, .{ .number = '9' } }, perms2.next().?);
-    var count: usize = 0;
-    while (perms2.next()) |_| {
-        count += 1;
-    }
-    try std.testing.expectEqual(5, count);
 }
