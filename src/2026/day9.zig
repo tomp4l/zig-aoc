@@ -24,15 +24,6 @@ const Connection = enum {
             .right => .left,
         };
     }
-
-    fn delta(self: Connection) Coord {
-        return switch (self) {
-            .above => .{ .x = 0, .y = -1 },
-            .below => .{ .x = 0, .y = 1 },
-            .left => .{ .x = -1, .y = 0 },
-            .right => .{ .x = 1, .y = 0 },
-        };
-    }
 };
 
 const Trace = enum {
@@ -130,29 +121,32 @@ const Trace = enum {
     }
 };
 
-const Coord = struct {
-    x: isize,
-    y: isize,
-};
-
 const Board = struct {
-    map: std.AutoArrayHashMapUnmanaged(Coord, Trace),
+    cells: std.ArrayList(Trace),
+    width: usize,
     total_pipes: usize,
 
     fn parse(allocator: Allocator, input: *std.Io.Reader) !Board {
-        var map: std.AutoArrayHashMapUnmanaged(Coord, Trace) = .empty;
-        errdefer map.deinit(allocator);
+        var cells: std.ArrayList(Trace) = .empty;
+        errdefer cells.deinit(allocator);
 
-        var x: usize = 0;
-        var y: usize = 0;
+        var width: ?usize = null;
+        var current_width: usize = 0;
+        var total_pipes: usize = 0;
 
         while (input.takeByte()) |b| {
             if (b == '\n') {
-                x = 0;
-                y += 1;
+                if (current_width == 0) continue;
+                if (width) |w| {
+                    if (w != current_width) return error.InvalidFormat;
+                } else {
+                    width = current_width;
+                }
+                current_width = 0;
             } else if (Trace.parse(b)) |t| {
-                try map.put(allocator, .{ .x = @intCast(x), .y = @intCast(y) }, t);
-                x += 1;
+                try cells.append(allocator, t);
+                if (t != .obstruction) total_pipes += 1;
+                current_width += 1;
             } else {
                 return error.InvalidTrace;
             }
@@ -162,18 +156,36 @@ const Board = struct {
             }
         }
 
-        var total_pipes: usize = 0;
-        for (map.values()) |t| {
-            if (t != .obstruction) total_pipes += 1;
+        if (current_width > 0) {
+            if (width) |w| {
+                if (w != current_width) return error.InvalidFormat;
+            } else {
+                width = current_width;
+            }
         }
 
-        return .{ .map = map, .total_pipes = total_pipes };
+        return .{
+            .cells = cells,
+            .width = width orelse return error.InvalidFormat,
+            .total_pipes = total_pipes,
+        };
+    }
+
+    fn neighbor(self: *const @This(), index: usize, dir: Connection) ?usize {
+        return switch (dir) {
+            .above => if (index >= self.width) index - self.width else null,
+            .below => if (index + self.width < self.cells.items.len) index + self.width else null,
+            .left => if (index % self.width > 0) index - 1 else null,
+            .right => if ((index + 1) % self.width > 0) index + 1 else null,
+        };
     }
 
     fn cost(self: *const @This()) usize {
         var total_cost: usize = 0;
-        for (self.map.keys(), self.map.values()) |coord, value| {
-            const position_cost: usize = @intCast(1 + coord.x * 1000 + coord.y);
+        for (self.cells.items, 0..) |value, index| {
+            const x = index % self.width;
+            const y = index / self.width;
+            const position_cost = 1 + x * 1000 + y;
             total_cost += value.printCost() * position_cost;
         }
         return total_cost;
@@ -181,152 +193,87 @@ const Board = struct {
 
     fn componentCount(self: *const @This()) usize {
         var total_size: usize = 0;
-        for (self.map.values()) |v| {
+        for (self.cells.items) |v| {
             if (v != .damaged) total_size += 1;
         }
         return total_size;
     }
 
     fn trace(self: *const @This(), index: usize) ?Trace {
-        if (index >= self.map.values().len) return null;
-        return self.map.values()[index];
+        if (index >= self.cells.items.len) return null;
+        return self.cells.items[index];
     }
 
     fn isValid(self: *const @This(), index: usize, t: Trace) bool {
-        const coord = self.map.keys()[index];
-        if (t.connections()) |required_connections| {
-            const all_connections: []const Connection = &.{ .above, .below, .left, .right };
+        const required_connections = t.connections() orelse return false;
+        const all_connections: []const Connection = &.{ .above, .below, .left, .right };
 
-            for (all_connections) |connection| {
-                const delta = connection.delta();
-                const connection_coord: Coord = .{ .x = coord.x + delta.x, .y = coord.y + delta.y };
-                // is a required connection
-                if (required_connections.first == connection or required_connections.second == connection) {
-                    // and another node exists
-                    if (self.map.get(connection_coord)) |connected_node| {
-                        // cannot connect to obstruction
-                        if (connected_node == .obstruction) return false;
-                        // and the other node needs connections
-                        if (connected_node.connections()) |back_connections| {
-                            // and cannot connect to this node
-                            if (back_connections.first.connection() != connection and back_connections.second.connection() != connection)
-                                return false;
-                        }
-                    }
-                    // cannot connect as no node
-                    else return false;
+        for (all_connections) |connection| {
+            if (required_connections.first == connection or required_connections.second == connection) {
+                const neighbor_index = self.neighbor(index, connection) orelse return false;
+                const connected_node = self.cells.items[neighbor_index];
+                if (connected_node == .obstruction) return false;
+                if (connected_node.connections()) |back_connections| {
+                    if (back_connections.first.connection() != connection and back_connections.second.connection() != connection)
+                        return false;
                 }
-                // or there is a node to connect to
-                else if (self.map.get(connection_coord)) |connected_node| {
-                    // and that node needs connections
-                    if (connected_node.connections()) |back_connections| {
-                        // but the connection cannot be made to this node
-                        if (back_connections.first.connection() == connection or back_connections.second.connection() == connection)
-                            return false;
-                    }
+            } else if (self.neighbor(index, connection)) |neighbor_index| {
+                const connected_node = self.cells.items[neighbor_index];
+                if (connected_node.connections()) |back_connections| {
+                    if (back_connections.first.connection() == connection or back_connections.second.connection() == connection)
+                        return false;
                 }
             }
-            // no reason to not connect in any direction
-            return true;
-        } else {
-            return false;
         }
+        return true;
     }
 
     fn replace(self: *@This(), index: usize, t: Trace) !void {
-        if (self.map.count() > index) {
-            self.map.values()[index] = t;
+        if (index < self.cells.items.len) {
+            self.cells.items[index] = t;
         } else {
             return error.NotFound;
         }
     }
 
-    fn singularLoop(self: *const @This()) bool {
-        var start: ?Coord = null;
-        for (self.map.keys(), self.map.values()) |c, t| {
-            if (t != .damaged and t != .obstruction) {
-                start = c;
-                break;
-            }
-        }
-        if (start == null) return false;
-        return self.singularLoopOrOpen(start.?);
-    }
-
-    fn singularLoopOrOpen(self: *const @This(), index: usize) bool {
-        var prev: ?Coord = null;
-        const start = self.map.keys()[index];
+    fn singularLoopOrOpen(self: *const @This(), start: usize) bool {
+        var prev: ?usize = null;
         var current = start;
-
         var loop_count: usize = 0;
 
-        while (prev == null or !std.meta.eql(current, start)) {
+        while (prev == null or current != start) {
             loop_count += 1;
-            const t = self.map.get(current) orelse return false;
-            if (t.connections()) |c| {
-                const first_delta = c.first.delta();
-                const maybe_next: Coord = .{
-                    .x = current.x + first_delta.x,
-                    .y = current.y + first_delta.y,
-                };
-                if (std.meta.eql(prev, maybe_next)) {
-                    const second_delta = c.second.delta();
-                    const next: Coord = .{
-                        .x = current.x + second_delta.x,
-                        .y = current.y + second_delta.y,
-                    };
-                    prev = current;
-                    current = next;
-                } else {
-                    prev = current;
-                    current = maybe_next;
-                }
-            } else {
-                return true;
-            }
+            const t = self.cells.items[current];
+            const c = t.connections() orelse return true;
+
+            const first_next = self.neighbor(current, c.first) orelse return false;
+            const next = if (prev != null and prev.? == first_next)
+                self.neighbor(current, c.second) orelse return false
+            else
+                first_next;
+
+            prev = current;
+            current = next;
         }
 
         return loop_count == self.total_pipes;
     }
 
     fn deinit(self: *@This(), allocator: Allocator) void {
-        self.map.deinit(allocator);
+        self.cells.deinit(allocator);
     }
 
     fn debugPrint(self: *const @This()) void {
-        var min_x: isize = std.math.maxInt(isize);
-        var min_y: isize = std.math.maxInt(isize);
-        var max_x: isize = std.math.minInt(isize);
-        var max_y: isize = std.math.minInt(isize);
-
-        for (self.map.keys()) |c| {
-            if (c.x > max_x) max_x = c.x;
-            if (c.y > max_y) max_y = c.y;
-            if (c.x < min_x) min_x = c.x;
-            if (c.y < min_y) min_y = c.y;
-        }
-
-        for (0..@intCast(max_y - min_y + 1)) |dy| {
-            for (0..@intCast(max_x - min_x + 1)) |dx| {
-                if (self.map.get(.{
-                    .x = min_x + @as(isize, @intCast(dx)),
-                    .y = min_y + @as(isize, @intCast(dy)),
-                })) |t| {
-                    std.debug.print("{c}", .{t.toChar()});
-                }
+        for (self.cells.items, 0..) |t, index| {
+            std.debug.print("{c}", .{t.toChar()});
+            if ((index + 1) % self.width == 0) {
+                std.debug.print("\n", .{});
             }
-            std.debug.print("\n", .{});
         }
-    }
-
-    fn clone(self: *const @This(), allocator: Allocator) !@This() {
-        return .{
-            .map = try self.map.clone(allocator),
-        };
     }
 
     fn count(self: *const @This()) usize {
-        return self.map.count();
+        return self.cells.items.len;
     }
 };
 
@@ -368,13 +315,6 @@ fn fillUnambiguous(board: *Board) !void {
         }
     }
 }
-
-const SearchState = struct {
-    index: usize,
-    step: usize,
-    current_attempt: Trace,
-    node: std.SinglyLinkedList.Node = .{},
-};
 
 fn backtrack(board: *Board, i: usize) bool {
     var index = i;
