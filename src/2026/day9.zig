@@ -179,7 +179,7 @@ const Board = struct {
         return total_cost;
     }
 
-    fn component_count(self: *const @This()) usize {
+    fn componentCount(self: *const @This()) usize {
         var total_size: usize = 0;
         for (self.map.values()) |v| {
             if (v != .damaged) total_size += 1;
@@ -187,15 +187,13 @@ const Board = struct {
         return total_size;
     }
 
-    fn coords(self: *const @This()) []const Coord {
-        return self.map.keys();
+    fn trace(self: *const @This(), index: usize) ?Trace {
+        if (index >= self.map.values().len) return null;
+        return self.map.values()[index];
     }
 
-    fn trace(self: *const @This(), coord: Coord) ?Trace {
-        return self.map.get(coord);
-    }
-
-    fn isValid(self: *const @This(), coord: Coord, t: Trace) bool {
+    fn isValid(self: *const @This(), index: usize, t: Trace) bool {
+        const coord = self.map.keys()[index];
         if (t.connections()) |required_connections| {
             const all_connections: []const Connection = &.{ .above, .below, .left, .right };
 
@@ -235,9 +233,9 @@ const Board = struct {
         }
     }
 
-    fn replace(self: *@This(), coord: Coord, t: Trace) !void {
-        if (self.map.getPtr(coord)) |ptr| {
-            ptr.* = t;
+    fn replace(self: *@This(), index: usize, t: Trace) !void {
+        if (self.map.count() > index) {
+            self.map.values()[index] = t;
         } else {
             return error.NotFound;
         }
@@ -255,14 +253,15 @@ const Board = struct {
         return self.singularLoopOrOpen(start.?);
     }
 
-    fn singularLoopOrOpen(self: *const @This(), start: Coord) bool {
+    fn singularLoopOrOpen(self: *const @This(), index: usize) bool {
         var prev: ?Coord = null;
+        const start = self.map.keys()[index];
         var current = start;
 
-        var count: usize = 0;
+        var loop_count: usize = 0;
 
         while (prev == null or !std.meta.eql(current, start)) {
-            count += 1;
+            loop_count += 1;
             const t = self.map.get(current) orelse return false;
             if (t.connections()) |c| {
                 const first_delta = c.first.delta();
@@ -287,7 +286,7 @@ const Board = struct {
             }
         }
 
-        return count == self.total_pipes;
+        return loop_count == self.total_pipes;
     }
 
     fn deinit(self: *@This(), allocator: Allocator) void {
@@ -325,6 +324,10 @@ const Board = struct {
             .map = try self.map.clone(allocator),
         };
     }
+
+    fn count(self: *const @This()) usize {
+        return self.map.count();
+    }
 };
 
 pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !void {
@@ -333,22 +336,22 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
 
     try fillUnambiguous(&board);
     try solution.part1(board.cost());
-    try fillAmbiguous(allocator, &board);
+    try fillAmbiguous(&board);
     try solution.part2(board.cost());
 }
 
 fn fillUnambiguous(board: *Board) !void {
     var size: usize = 0;
 
-    while (size != board.component_count()) {
-        size = board.component_count();
-        for (board.coords()) |coord| {
-            const trace = board.trace(coord) orelse unreachable;
+    while (size != board.componentCount()) {
+        size = board.componentCount();
+        for (0..board.count()) |i| {
+            const trace = board.trace(i) orelse unreachable;
             if (trace == .damaged) {
                 var attempt: Trace = .vertical;
                 var candidate: ?Trace = null;
                 while (true) {
-                    if (board.isValid(coord, attempt)) {
+                    if (board.isValid(i, attempt)) {
                         if (candidate == null) {
                             candidate = attempt;
                         } else {
@@ -359,7 +362,7 @@ fn fillUnambiguous(board: *Board) !void {
                     attempt = attempt.next() orelse break;
                 }
                 if (candidate) |new_trace| {
-                    try board.replace(coord, new_trace);
+                    try board.replace(i, new_trace);
                 }
             }
         }
@@ -373,94 +376,33 @@ const SearchState = struct {
     node: std.SinglyLinkedList.Node = .{},
 };
 
-fn fillAmbiguous(allocator: Allocator, board: *Board) !void {
-    var search_states: std.SinglyLinkedList = .{};
-    var steps: std.ArrayList(Coord) = try .initCapacity(allocator, board.coords().len);
-    defer steps.deinit(allocator);
-
-    {
-        const initial_state = try allocator.create(SearchState);
-        initial_state.* = .{
-            .index = 0,
-            .step = 0,
-            .current_attempt = .vertical,
-        };
-
-        search_states.prepend(&initial_state.node);
-    }
-    defer {
-        while (search_states.popFirst()) |search_state| {
-            const state: *SearchState = @fieldParentPtr("node", search_state);
-
-            allocator.destroy(state);
+fn backtrack(board: *Board, i: usize) bool {
+    var index = i;
+    while (true) : (index += 1) {
+        if (index >= board.count()) return true;
+        if (board.trace(index).? == .damaged) {
+            break;
         }
     }
 
-    while (search_states.popFirst()) |node| {
-        const search_state: *SearchState = @fieldParentPtr("node", node);
-
-        while (search_state.step != steps.items.len) {
-            if (steps.pop()) |replace| {
-                try board.replace(replace, .damaged);
-            } else {
-                break;
+    var attempt: ?Trace = .vertical;
+    while (attempt) |t| : (attempt = t.next()) {
+        if (board.isValid(index, t)) {
+            board.replace(index, t) catch unreachable;
+            if (board.singularLoopOrOpen(index) and
+                backtrack(board, index + 1))
+            {
+                return true;
             }
-        }
-
-        const coord = board.coords()[search_state.index];
-        const trace = board.trace(coord) orelse unreachable;
-
-        if (trace == .damaged) {
-            var attempt = search_state.current_attempt;
-
-            var destroy: bool = false;
-            defer if (destroy) {
-                allocator.destroy(search_state);
-            };
-
-            if (attempt.next()) |next_attempt| {
-                search_state.current_attempt = next_attempt;
-                search_states.prepend(&search_state.node);
-            } else {
-                destroy = true;
-            }
-
-            if (board.isValid(coord, attempt)) {
-                try board.replace(coord, attempt);
-                if (board.singularLoopOrOpen(coord)) {
-                    const new_search_state = try allocator.create(SearchState);
-
-                    new_search_state.* = .{
-                        .index = search_state.index,
-                        .step = search_state.step + 1,
-                        .current_attempt = .vertical,
-                    };
-
-                    search_states.prepend(&new_search_state.node);
-                    try steps.appendBounded(coord);
-                } else {
-                    try board.replace(coord, .damaged);
-                }
-            }
-        } else {
-            search_state.index += 1;
-            search_state.current_attempt = .vertical;
-
-            if (search_state.index >= board.coords().len) {
-                allocator.destroy(search_state);
-
-                if (board.singularLoop()) {
-                    return;
-                }
-
-                continue;
-            }
-
-            search_states.prepend(&search_state.node);
+            board.replace(index, .damaged) catch unreachable;
         }
     }
+    return false;
+}
 
-    return error.NoSolution;
+fn fillAmbiguous(board: *Board) !void {
+    if (!backtrack(board, 0))
+        return error.NoSolution;
 }
 
 test "example" {
