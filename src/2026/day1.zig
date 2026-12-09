@@ -51,7 +51,7 @@ pub fn run(gpa: Allocator, input: *std.Io.Reader, solution: *Solution) !void {
     }
 
     try solution.part1(top_3_mult);
-    try solution.part1(bottom_3_mult);
+    try solution.part2(bottom_3_mult);
 }
 
 test "example" {
