@@ -150,7 +150,6 @@ fn part1(allocator: Allocator, connections: *const Connections) !Id {
     while (current_connections.nodeCount() > 1) {
         var next_connections: std.ArrayList(Id) = .empty;
         defer next_connections.deinit(allocator);
-        errdefer next_connections.deinit(allocator);
 
         for (current_connections.nodes()) |id| {
             const links = current_connections.links(id) orelse unreachable;
