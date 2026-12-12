@@ -24,6 +24,15 @@ const Direction = enum {
     fn idx(self: @This()) usize {
         return @backingInt(self);
     }
+
+    fn opposite(self: Direction) Direction {
+        return switch (self) {
+            .up => .down,
+            .down => .up,
+            .right => .left,
+            .left => .right,
+        };
+    }
 };
 
 const Room = struct {
@@ -171,7 +180,54 @@ const RoomDistance = struct {
         };
     }
 
-    fn calcuate(room: *const Room, allocator: Allocator) !@This() {
+    fn bfsFrom(
+        allocator: Allocator,
+        room: *const Room,
+        start: Coord,
+        targets: []const struct { coord: Coord, out: *?usize },
+    ) !void {
+        const State = struct {
+            distance: usize,
+            coord: Coord,
+        };
+        var states: std.ArrayList(State) = .empty;
+        defer states.deinit(allocator);
+
+        var visited: std.AutoHashMapUnmanaged(Coord, void) = .empty;
+        defer visited.deinit(allocator);
+
+        try states.append(allocator, .{
+            .distance = 0,
+            .coord = start,
+        });
+        var head: usize = 0;
+        while (head < states.items.len) : (head += 1) {
+            const s = states.items[head];
+            if ((try visited.getOrPut(allocator, s.coord)).found_existing)
+                continue;
+            if (room.mundane.get(s.coord)) |m| {
+                if (m == .wall) continue;
+            } else {
+                continue;
+            }
+
+            for (targets) |target| {
+                if (std.meta.eql(s.coord, target.coord)) {
+                    target.out.* = s.distance;
+                    continue;
+                }
+            }
+            const new_distance = s.distance + 1;
+            try states.appendSlice(allocator, &.{
+                .{ .coord = .{ .x = s.coord.x + 1, .y = s.coord.y }, .distance = new_distance },
+                .{ .coord = .{ .x = s.coord.x - 1, .y = s.coord.y }, .distance = new_distance },
+                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y + 1 }, .distance = new_distance },
+                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y - 1 }, .distance = new_distance },
+            });
+        }
+    }
+
+    fn calculate(room: *const Room, allocator: Allocator) !@This() {
         var i: isize = 0;
         while (room.mundane.get(.{ .x = 0, .y = i }) != .floor) : (i += 1) {}
 
@@ -187,117 +243,22 @@ const RoomDistance = struct {
         if (room.mundane.get(up_opening) != .floor) return error.InvalidRoom;
         if (room.mundane.get(down_opening) != .floor) return error.InvalidRoom;
 
-        var visited: std.AutoHashMapUnmanaged(Coord, void) = .empty;
-        defer visited.deinit(allocator);
-
-        const State = struct {
-            distance: usize,
-            coord: Coord,
-        };
-
-        var states: std.ArrayList(State) = .empty;
-        defer states.deinit(allocator);
-
-        try states.append(allocator, .{
-            .distance = 0,
-            .coord = left_opening,
-        });
-
         var distances: @This() = .{};
-        var head: usize = 0;
-        while (head < states.items.len) : (head += 1) {
-            const s = states.items[head];
-            if ((try visited.getOrPut(allocator, s.coord)).found_existing)
-                continue;
-            if (room.mundane.get(s.coord)) |m| {
-                if (m == .wall) continue;
-            } else {
-                continue;
-            }
-            if (std.meta.eql(s.coord, up_opening)) {
-                distances.left_up = s.distance;
-                continue;
-            }
-            if (std.meta.eql(s.coord, right_opening)) {
-                distances.left_right = s.distance;
-                continue;
-            }
-            if (std.meta.eql(s.coord, down_opening)) {
-                distances.left_down = s.distance;
-                continue;
-            }
-            const new_distance = s.distance + 1;
-            try states.appendSlice(allocator, &.{
-                .{ .coord = .{ .x = s.coord.x + 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x - 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y + 1 }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y - 1 }, .distance = new_distance },
-            });
-        }
 
-        states.clearRetainingCapacity();
-        head = 0;
-        try states.append(allocator, .{
-            .distance = 0,
-            .coord = up_opening,
+        try bfsFrom(allocator, room, left_opening, &.{
+            .{ .coord = up_opening, .out = &distances.left_up },
+            .{ .coord = down_opening, .out = &distances.left_down },
+            .{ .coord = right_opening, .out = &distances.left_right },
         });
-        visited.clearRetainingCapacity();
 
-        while (head < states.items.len) : (head += 1) {
-            const s = states.items[head];
-            if ((try visited.getOrPut(allocator, s.coord)).found_existing)
-                continue;
-            if (room.mundane.get(s.coord)) |m| {
-                if (m == .wall) continue;
-            } else {
-                continue;
-            }
-            if (std.meta.eql(s.coord, down_opening)) {
-                distances.up_down = s.distance;
-                continue;
-            }
-            if (std.meta.eql(s.coord, right_opening)) {
-                distances.up_right = s.distance;
-                continue;
-            }
-            const new_distance = s.distance + 1;
-            try states.appendSlice(allocator, &.{
-                .{ .coord = .{ .x = s.coord.x + 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x - 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y + 1 }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y - 1 }, .distance = new_distance },
-            });
-        }
-
-        states.clearRetainingCapacity();
-        head = 0;
-        try states.append(allocator, .{
-            .distance = 0,
-            .coord = right_opening,
+        try bfsFrom(allocator, room, up_opening, &.{
+            .{ .coord = right_opening, .out = &distances.up_right },
+            .{ .coord = down_opening, .out = &distances.up_down },
         });
-        visited.clearRetainingCapacity();
 
-        while (head < states.items.len) : (head += 1) {
-            const s = states.items[head];
-            if ((try visited.getOrPut(allocator, s.coord)).found_existing)
-                continue;
-            if (room.mundane.get(s.coord)) |m| {
-                if (m == .wall) continue;
-            } else {
-                continue;
-            }
-            if (std.meta.eql(s.coord, down_opening)) {
-                distances.right_down = s.distance;
-                break;
-            }
-            const new_distance = s.distance + 1;
-            try states.appendSlice(allocator, &.{
-                .{ .coord = .{ .x = s.coord.x + 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x - 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y + 1 }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y - 1 }, .distance = new_distance },
-            });
-        }
+        try bfsFrom(allocator, room, right_opening, &.{
+            .{ .coord = down_opening, .out = &distances.right_down },
+        });
 
         return distances;
     }
@@ -310,7 +271,7 @@ const RoomDistances = struct {
         var self: @This() = .{ .costs = @splat(null) };
 
         for (rooms.rooms) |room| {
-            self.set(room.id, try .calcuate(&room, allocator));
+            self.set(room.id, try .calculate(&room, allocator));
         }
 
         return self;
@@ -355,34 +316,34 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
     };
 
     const start_dirs = [_]Direction{ .left, .up, .right };
+    var queue: std.PriorityQueue(State, void, State.compare) = .initContext({});
+    defer queue.deinit(allocator);
+    var visited: std.AutoHashMapUnmanaged(Coord, [4]bool) = .empty;
+    defer visited.deinit(allocator);
 
     for (0..9) |_| {
         var next_costs: RoomDistances = .{ .costs = @splat(null) };
 
         for (rooms.rooms) |r| {
             var room_dist: RoomDistance = .{};
-
             for (start_dirs) |start_dir| {
-                var queue: std.PriorityQueue(State, void, State.compare) = .initContext({});
-                defer queue.deinit(allocator);
+                visited.clearRetainingCapacity();
 
-                for (0..width) |idx| {
-                    const coord: Coord = switch (start_dir) {
-                        .left => .{ .x = 0, .y = @intCast(idx) },
-                        .up => .{ .x = @intCast(idx), .y = 0 },
-                        .right => .{ .x = @intCast(width - 1), .y = @intCast(idx) },
-                        .down => unreachable,
-                    };
-                    try queue.push(allocator, .{
-                        .coord = coord,
-                        .cost = 0,
-                        .entry = start_dir,
-                    });
-                }
+                // only works because of special input, every recursive level can only enter/exit from middle
+                const idx = width / 2;
+                const coord: Coord = switch (start_dir) {
+                    .left => .{ .x = 0, .y = @intCast(idx) },
+                    .up => .{ .x = @intCast(idx), .y = 0 },
+                    .right => .{ .x = @intCast(width - 1), .y = @intCast(idx) },
+                    .down => unreachable,
+                };
+                try queue.push(allocator, .{
+                    .coord = coord,
+                    .cost = 0,
+                    .entry = start_dir,
+                });
 
-                var visited: std.AutoHashMapUnmanaged(Coord, [4]bool) = .empty;
-                defer visited.deinit(allocator);
-
+                // dijkstra
                 while (queue.pop()) |state| {
                     const visited_state = try visited.getOrPutValue(allocator, state.coord, @splat(false));
                     if (visited_state.value_ptr[state.entry.idx()]) continue;
@@ -430,12 +391,7 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
                         }
                         if (!r.recursive.contains(c)) continue;
 
-                        const entry: Direction = switch (exit_dir) {
-                            .up => .down,
-                            .down => .up,
-                            .left => .right,
-                            .right => .left,
-                        };
+                        const entry: Direction = exit_dir.opposite();
                         if (cost.get(state.entry, exit_dir)) |room_cost| {
                             try queue.push(allocator, .{
                                 .coord = c,
