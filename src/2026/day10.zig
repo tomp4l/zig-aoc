@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+const grid = @import("../grid.zig");
 const root = @import("../root.zig");
 const Solution = root.Solution;
 const testing = @import("../testing.zig");
@@ -22,129 +23,114 @@ const Tile = enum {
     }
 };
 
-const Coord = struct {
-    x: u16,
-    y: u16,
-};
-
-const Direction = enum {
-    up,
-    down,
-    left,
-    right,
-
-    fn move(self: @This(), coord: Coord) Coord {
-        return switch (self) {
-            .up => .{ .x = coord.x, .y = coord.y - 1 },
-            .down => .{ .x = coord.x, .y = coord.y + 1 },
-            .left => .{ .x = coord.x - 1, .y = coord.y },
-            .right => .{ .x = coord.x + 1, .y = coord.y },
-        };
-    }
-};
-
 const Maze = struct {
-    tiles: std.AutoArrayHashMapUnmanaged(Coord, Tile),
+    tile_grid: grid.Grid(Tile),
+    distance_to_shelter: ?[]?usize = null,
 
     const MAX_ROBOTS = 12;
 
     fn parse(allocator: Allocator, input: *std.Io.Reader) !@This() {
-        var tiles: std.AutoArrayHashMapUnmanaged(Coord, Tile) = .empty;
-        errdefer tiles.deinit(allocator);
+        var tile_grid: grid.GridBuilder(Tile) = .empty;
+        defer tile_grid.deinit(allocator);
 
         var has_prev = false;
-        var x: u16 = 0;
-        var y: u16 = 0;
+
         while (input.takeByte()) |b| {
             if (b == '\n') {
                 if (!has_prev) {
                     break;
                 } else {
-                    x = 0;
-                    y += 1;
                     has_prev = false;
+                    try tile_grid.nextRow();
                     continue;
                 }
             }
             has_prev = true;
-            try tiles.put(allocator, .{ .x = x, .y = y }, Tile.parse(b) orelse return error.InvalidTile);
-            x += 1;
+            try tile_grid.append(allocator, Tile.parse(b) orelse return error.InvalidTile);
         } else |err| {
             if (err != error.EndOfStream) {
                 return err;
             }
         }
 
-        return .{ .tiles = tiles };
+        return .{
+            .tile_grid = try tile_grid.grid(allocator),
+        };
     }
 
-    fn moveToShelters(self: *const @This(), allocator: Allocator) !usize {
+    fn moveToShelters(self: *@This(), allocator: Allocator) !usize {
         var distance: usize = 0;
 
-        var dist_to_shelter = try self.distanceToShelters(allocator);
-        defer dist_to_shelter.deinit(allocator);
+        const dist_to_shelter = try self.distanceToShelters(allocator);
 
-        for (self.tiles.keys(), self.tiles.values()) |c, t| {
+        distance = 0;
+        for (self.tile_grid.values(), 0..) |t, i| {
             if (t == .robot) {
-                distance += dist_to_shelter.get(c).?;
+                distance += dist_to_shelter[i] orelse return error.NoDistance;
             }
         }
 
         return distance;
     }
 
-    fn distanceToShelters(self: *const @This(), allocator: Allocator) !std.AutoHashMapUnmanaged(Coord, usize) {
-        var dist_to_shelter: std.AutoHashMapUnmanaged(Coord, usize) = .empty;
-        errdefer dist_to_shelter.deinit(allocator);
+    fn distanceToShelters(self: *@This(), allocator: Allocator) ![]const ?usize {
+        if (self.distance_to_shelter) |d| {
+            return d;
+        }
+        var distances = try allocator.alloc(?usize, self.tile_grid.count());
+        errdefer allocator.free(distances);
 
-        var bfs_queue: std.Deque(Coord) = try .initCapacity(allocator, self.tiles.count());
+        @memset(distances, null);
+
+        var bfs_queue: std.Deque(usize) = try .initCapacity(allocator, self.tile_grid.count());
         defer bfs_queue.deinit(allocator);
 
-        for (self.tiles.keys(), self.tiles.values()) |c, t| {
+        for (self.tile_grid.values(), 0..) |t, i| {
             if (t == .shelter) {
-                try dist_to_shelter.put(allocator, c, 0);
-                try bfs_queue.pushBackBounded(c);
+                distances[i] = 0;
+                try bfs_queue.pushBackBounded(i);
             }
         }
 
         while (bfs_queue.popFront()) |curr| {
-            const d = dist_to_shelter.get(curr).?;
+            const d = distances[curr].?;
             for (0..4) |n| {
-                const direction: Direction = @fromBackingInt(@intCast(n));
-                const next_coord = direction.move(curr);
-                const tile = self.tiles.get(next_coord) orelse continue;
+                const direction: grid.Direction = @fromBackingInt(@intCast(n));
+                const next_index = self.tile_grid.neighbourIndex(curr, direction) orelse continue;
+                const tile = self.tile_grid.getAt(next_index) orelse continue;
                 if (tile == .crystal) continue;
-                if (!dist_to_shelter.contains(next_coord)) {
-                    try dist_to_shelter.put(allocator, next_coord, d + 1);
-                    try bfs_queue.pushBackBounded(next_coord);
+                if (distances[next_index] == null) {
+                    distances[next_index] = d + 1;
+                    try bfs_queue.pushBackBounded(next_index);
                 }
             }
         }
 
-        return dist_to_shelter;
+        self.distance_to_shelter = distances;
+
+        return distances;
     }
 
-    fn moveToSheltersBroadcast(self: *const @This(), allocator: Allocator) !usize {
-        var robots: std.ArrayList(Coord) = .empty;
+    fn moveToSheltersBroadcast(self: *@This(), allocator: Allocator) !usize {
+        var robots: std.ArrayList(usize) = .empty;
         defer robots.deinit(allocator);
 
-        var dist_to_shelter = try self.distanceToShelters(allocator);
-        defer dist_to_shelter.deinit(allocator);
+        const dist_to_shelter = try self.distanceToShelters(allocator);
 
-        for (self.tiles.keys(), self.tiles.values()) |c, t| {
+        for (self.tile_grid.values(), 0..) |t, i| {
             if (t == .robot) {
-                try robots.append(allocator, c);
+                try robots.append(allocator, i);
             }
         }
         if (robots.items.len > MAX_ROBOTS) return error.TooManyRobots;
 
         const Position = struct {
-            robots: [MAX_ROBOTS]Coord,
+            robots: [MAX_ROBOTS]usize,
             distance: usize,
         };
 
         const Context = struct {
-            dist_to_shelter: *const std.AutoHashMapUnmanaged(Coord, usize),
+            dist_to_shelter: []const ?usize,
             robots_count: usize,
 
             fn compare(context: @This(), a: Position, b: Position) std.math.Order {
@@ -154,7 +140,7 @@ const Maze = struct {
             fn distance(context: @This(), p: Position) usize {
                 var furthest: usize = 0;
                 for (p.robots[0..context.robots_count]) |r| {
-                    const d = context.dist_to_shelter.get(r) orelse unreachable;
+                    const d = context.dist_to_shelter[r] orelse std.math.maxInt(usize);
                     if (d > furthest) furthest = d;
                 }
                 return furthest + p.distance;
@@ -163,12 +149,12 @@ const Maze = struct {
 
         const robots_count = robots.items.len;
         var possible_positions: std.PriorityQueue(Position, Context, Context.compare) = .initContext(.{
-            .dist_to_shelter = &dist_to_shelter,
+            .dist_to_shelter = dist_to_shelter,
             .robots_count = robots_count,
         });
         defer possible_positions.deinit(allocator);
 
-        var robots_array: [MAX_ROBOTS]Coord = @splat(.{ .x = 0, .y = 0 });
+        var robots_array: [MAX_ROBOTS]usize = @splat(0);
         @memcpy(robots_array[0..robots_count], robots.items);
 
         try possible_positions.push(allocator, .{
@@ -176,7 +162,7 @@ const Maze = struct {
             .distance = 0,
         });
 
-        var visited: std.AutoHashMapUnmanaged([MAX_ROBOTS]Coord, void) = .empty;
+        var visited: std.AutoHashMapUnmanaged([MAX_ROBOTS]usize, void) = .empty;
         defer visited.deinit(allocator);
 
         while (possible_positions.pop()) |next| {
@@ -184,7 +170,7 @@ const Maze = struct {
 
             var all_shelters = true;
             for (next.robots[0..robots_count]) |c| {
-                if (self.tiles.get(c).? != .shelter) {
+                if (self.tile_grid.getAt(c).? != .shelter) {
                     all_shelters = false;
                     break;
                 }
@@ -195,12 +181,14 @@ const Maze = struct {
             }
 
             for (0..4) |n| {
-                const direction: Direction = @fromBackingInt(@intCast(n));
+                const direction: grid.Direction = @fromBackingInt(@intCast(n));
                 var new_robots = next.robots;
 
                 for (new_robots[0..robots_count]) |*robot| {
-                    const move = direction.move(robot.*);
-                    if (self.tiles.get(move).? != .crystal) robot.* = move;
+                    const move = self.tile_grid.neighbourIndex(robot.*, direction);
+                    if (move) |m| {
+                        if (self.tile_grid.getAt(m).? != .crystal) robot.* = m;
+                    }
                 }
 
                 if (visited.contains(new_robots)) continue;
@@ -216,7 +204,10 @@ const Maze = struct {
     }
 
     fn deinit(self: *@This(), allocator: Allocator) void {
-        self.tiles.deinit(allocator);
+        self.tile_grid.deinit(allocator);
+        if (self.distance_to_shelter) |d| {
+            allocator.free(d);
+        }
     }
 };
 
@@ -239,7 +230,7 @@ const Mazes = struct {
 
     fn moveToShelters(self: *const @This(), allocator: Allocator) !usize {
         var cost: usize = 1;
-        for (self.mazes) |maze| {
+        for (self.mazes) |*maze| {
             cost *= try maze.moveToShelters(allocator);
         }
         return cost;
@@ -247,7 +238,7 @@ const Mazes = struct {
 
     fn moveToSheltersBroadcast(self: *const @This(), allocator: Allocator) !usize {
         var cost: usize = 1;
-        for (self.mazes) |maze| {
+        for (self.mazes) |*maze| {
             cost *= try maze.moveToSheltersBroadcast(allocator);
         }
         return cost;
