@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+const grid = @import("../grid.zig");
 const root = @import("../root.zig");
 const Solution = root.Solution;
 const testing = @import("../testing.zig");
@@ -22,6 +23,15 @@ const Connection = enum {
             .below => .above,
             .left => .right,
             .right => .left,
+        };
+    }
+
+    fn toGridDirection(self: Connection) grid.Direction {
+        return switch (self) {
+            .above => .up,
+            .below => .down,
+            .left => .left,
+            .right => .right,
         };
     }
 };
@@ -122,31 +132,21 @@ const Trace = enum {
 };
 
 const Board = struct {
-    cells: std.ArrayList(Trace),
-    width: usize,
+    cell_grid: grid.Grid(Trace),
     total_pipes: usize,
 
     fn parse(allocator: Allocator, input: *std.Io.Reader) !Board {
-        var cells: std.ArrayList(Trace) = .empty;
-        errdefer cells.deinit(allocator);
-
-        var width: ?usize = null;
-        var current_width: usize = 0;
         var total_pipes: usize = 0;
+        var cell_grid: grid.GridBuilder(Trace) = .empty;
+        defer cell_grid.deinit(allocator);
 
         while (input.takeByte()) |b| {
             if (b == '\n') {
-                if (current_width == 0) continue;
-                if (width) |w| {
-                    if (w != current_width) return error.InvalidFormat;
-                } else {
-                    width = current_width;
-                }
-                current_width = 0;
+                cell_grid.nextRow() catch return error.InvalidFormat;
             } else if (Trace.parse(b)) |t| {
-                try cells.append(allocator, t);
+                try cell_grid.append(allocator, t);
+
                 if (t != .obstruction) total_pipes += 1;
-                current_width += 1;
             } else {
                 return error.InvalidTrace;
             }
@@ -156,35 +156,17 @@ const Board = struct {
             }
         }
 
-        if (current_width > 0) {
-            if (width) |w| {
-                if (w != current_width) return error.InvalidFormat;
-            } else {
-                width = current_width;
-            }
-        }
-
         return .{
-            .cells = cells,
-            .width = width orelse return error.InvalidFormat,
             .total_pipes = total_pipes,
-        };
-    }
-
-    fn neighbor(self: *const @This(), index: usize, dir: Connection) ?usize {
-        return switch (dir) {
-            .above => if (index >= self.width) index - self.width else null,
-            .below => if (index + self.width < self.cells.items.len) index + self.width else null,
-            .left => if (index % self.width > 0) index - 1 else null,
-            .right => if ((index + 1) % self.width > 0) index + 1 else null,
+            .cell_grid = try cell_grid.grid(allocator),
         };
     }
 
     fn cost(self: *const @This()) usize {
         var total_cost: usize = 0;
-        for (self.cells.items, 0..) |value, index| {
-            const x = index % self.width;
-            const y = index / self.width;
+        for (self.cell_grid.values(), 0..) |value, index| {
+            const x = index % self.cell_grid.width;
+            const y = index / self.cell_grid.width;
             const position_cost = 1 + x * 1000 + y;
             total_cost += value.printCost() * position_cost;
         }
@@ -193,15 +175,14 @@ const Board = struct {
 
     fn componentCount(self: *const @This()) usize {
         var total_size: usize = 0;
-        for (self.cells.items) |v| {
+        for (self.cell_grid.values()) |v| {
             if (v != .damaged) total_size += 1;
         }
         return total_size;
     }
 
     fn trace(self: *const @This(), index: usize) ?Trace {
-        if (index >= self.cells.items.len) return null;
-        return self.cells.items[index];
+        return self.cell_grid.getAt(index);
     }
 
     fn isValid(self: *const @This(), index: usize, t: Trace) bool {
@@ -210,15 +191,16 @@ const Board = struct {
 
         for (all_connections) |connection| {
             if (required_connections.first == connection or required_connections.second == connection) {
-                const neighbor_index = self.neighbor(index, connection) orelse return false;
-                const connected_node = self.cells.items[neighbor_index];
+                const connected_node =
+                    self.cell_grid.neighbour(index, connection.toGridDirection()) orelse
+                    return false;
+
                 if (connected_node == .obstruction) return false;
                 if (connected_node.connections()) |back_connections| {
                     if (back_connections.first.connection() != connection and back_connections.second.connection() != connection)
                         return false;
                 }
-            } else if (self.neighbor(index, connection)) |neighbor_index| {
-                const connected_node = self.cells.items[neighbor_index];
+            } else if (self.cell_grid.neighbour(index, connection.toGridDirection())) |connected_node| {
                 if (connected_node.connections()) |back_connections| {
                     if (back_connections.first.connection() == connection or back_connections.second.connection() == connection)
                         return false;
@@ -229,11 +211,7 @@ const Board = struct {
     }
 
     fn replace(self: *@This(), index: usize, t: Trace) !void {
-        if (index < self.cells.items.len) {
-            self.cells.items[index] = t;
-        } else {
-            return error.NotFound;
-        }
+        try self.cell_grid.setAt(index, t);
     }
 
     fn singularLoopOrOpen(self: *const @This(), start: usize) bool {
@@ -243,12 +221,12 @@ const Board = struct {
 
         while (prev == null or current != start) {
             loop_count += 1;
-            const t = self.cells.items[current];
+            const t = self.cell_grid.getAt(current) orelse unreachable;
             const c = t.connections() orelse return true;
 
-            const first_next = self.neighbor(current, c.first) orelse return false;
+            const first_next = self.cell_grid.neighbourIndex(current, c.first.toGridDirection()) orelse return false;
             const next = if (prev != null and prev.? == first_next)
-                self.neighbor(current, c.second) orelse return false
+                self.cell_grid.neighbourIndex(current, c.second.toGridDirection()) orelse return false
             else
                 first_next;
 
@@ -260,7 +238,7 @@ const Board = struct {
     }
 
     fn deinit(self: *@This(), allocator: Allocator) void {
-        self.cells.deinit(allocator);
+        self.cell_grid.deinit(allocator);
     }
 
     fn debugPrint(self: *const @This()) void {
@@ -273,7 +251,7 @@ const Board = struct {
     }
 
     fn count(self: *const @This()) usize {
-        return self.cells.items.len;
+        return self.cell_grid.count();
     }
 };
 

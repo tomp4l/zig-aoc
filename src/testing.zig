@@ -48,14 +48,16 @@ pub fn assertSolutionOutput(
     const part1_line = lines.next() orelse
         return error.MissingOutputPart1;
 
-    if (part1_line.len < 8) return error.MissingOutputPart1;
-
-    try testing.expectEqualStrings(expected_part1, part1_line[8..]);
+    const part1_prefix = "Part 1: ";
+    try testing.expect(std.mem.startsWith(u8, part1_line, part1_prefix));
+    try testing.expectEqualStrings(expected_part1, part1_line[part1_prefix.len..]);
 
     if (maybe_expected_part2) |expected_part2| {
         const part2_line = lines.next() orelse
             return error.MissingOutputPart2;
-        try testing.expectEqualStrings(expected_part2, part2_line[8..]);
+        const part2_prefix = "Part 2: ";
+        try testing.expect(std.mem.startsWith(u8, part2_line, part2_prefix));
+        try testing.expectEqualStrings(expected_part2, part2_line[part1_prefix.len..]);
     }
 }
 
