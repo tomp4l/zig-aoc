@@ -62,11 +62,9 @@ const Maze = struct {
         var distance: usize = 0;
 
         const dist_to_shelter = try self.distanceToShelters(allocator);
-
-        distance = 0;
         for (self.tile_grid.values(), 0..) |t, i| {
             if (t == .robot) {
-                distance += dist_to_shelter[i] orelse return error.NoDistance;
+                distance += dist_to_shelter[i] orelse return error.MissingShelter;
             }
         }
 
@@ -123,6 +121,8 @@ const Maze = struct {
             }
         }
         if (robots.items.len > MAX_ROBOTS) return error.TooManyRobots;
+        for (robots.items) |r|
+            if (dist_to_shelter[r] == null) return error.MissingShelter;
 
         const Position = struct {
             robots: [MAX_ROBOTS]usize,
@@ -140,7 +140,7 @@ const Maze = struct {
             fn distance(context: @This(), p: Position) usize {
                 var furthest: usize = 0;
                 for (p.robots[0..context.robots_count]) |r| {
-                    const d = context.dist_to_shelter[r] orelse std.math.maxInt(usize);
+                    const d = context.dist_to_shelter[r] orelse unreachable;
                     if (d > furthest) furthest = d;
                 }
                 return furthest + p.distance;
@@ -216,7 +216,10 @@ const Mazes = struct {
 
     fn parse(allocator: Allocator, input: *std.Io.Reader) !@This() {
         var mazes: std.ArrayList(Maze) = .empty;
-        errdefer mazes.deinit(allocator);
+        errdefer {
+            for (mazes.items) |*m| m.deinit(allocator);
+            mazes.deinit(allocator);
+        }
         while (input.peekByte()) |_| {
             try mazes.append(allocator, try .parse(allocator, input));
         } else |err| {

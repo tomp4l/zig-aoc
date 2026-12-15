@@ -1,14 +1,10 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+const grid = @import("../grid.zig");
 const root = @import("../root.zig");
 const Solution = root.Solution;
 const testing = @import("../testing.zig");
-
-const Coord = struct {
-    x: isize,
-    y: isize,
-};
 
 const Mundane = enum {
     wall,
@@ -37,14 +33,14 @@ const Direction = enum {
 
 const Room = struct {
     id: u8,
-    recursive: std.AutoArrayHashMapUnmanaged(Coord, u8),
-    mundane: std.AutoArrayHashMapUnmanaged(Coord, Mundane),
+    recursive: grid.Grid(u8),
+    mundane: grid.Grid(Mundane),
 
     fn parse(allocator: Allocator, input: *std.Io.Reader) !Room {
-        var recursive: std.AutoArrayHashMapUnmanaged(Coord, u8) = .empty;
-        var mundane: std.AutoArrayHashMapUnmanaged(Coord, Mundane) = .empty;
-        errdefer recursive.deinit(allocator);
-        errdefer mundane.deinit(allocator);
+        var recursive: grid.GridBuilder(u8) = .empty;
+        var mundane: grid.GridBuilder(Mundane) = .empty;
+        defer recursive.deinit(allocator);
+        defer mundane.deinit(allocator);
 
         var room = try input.takeDelimiter('\n') orelse return error.InvalidFormat;
         const room_prefix = "Room \"";
@@ -57,44 +53,42 @@ const Room = struct {
 
         if (!std.mem.eql(u8, "", try input.takeDelimiter('\n') orelse return error.InvalidInput)) return error.InvalidFormat;
 
-        var x: isize = 0;
-        var y: isize = 0;
+        var has_prev = false;
+
         while (input.takeByte()) |c| {
             if (c == '\n') {
-                if (x == 0) {
+                if (!has_prev) {
                     break;
                 } else {
-                    x = 0;
-                    y += 1;
+                    try recursive.nextRow();
+                    has_prev = false;
                     continue;
                 }
             }
-            try recursive.put(allocator, .{ .x = x, .y = y }, c);
-            x += 1;
+            try recursive.append(allocator, c);
+            has_prev = true;
         } else |err| {
             if (err != error.EndOfStream) {
                 return err;
             }
         }
 
-        x = 0;
-        y = 0;
         while (input.takeByte()) |c| {
             switch (c) {
-                '#' => try mundane.put(allocator, .{ .x = x, .y = y }, .wall),
-                '.' => try mundane.put(allocator, .{ .x = x, .y = y }, .floor),
+                '#' => try mundane.append(allocator, .wall),
+                '.' => try mundane.append(allocator, .floor),
                 '\n' => {
-                    if (x == 0) {
+                    if (!has_prev) {
                         break;
                     } else {
-                        x = 0;
-                        y += 1;
+                        try mundane.nextRow();
+                        has_prev = false;
                         continue;
                     }
                 },
                 else => return error.InvalidFormat,
             }
-            x += 1;
+            has_prev = true;
         } else |err| {
             if (err != error.EndOfStream) {
                 return err;
@@ -103,8 +97,8 @@ const Room = struct {
 
         return .{
             .id = id,
-            .recursive = recursive,
-            .mundane = mundane,
+            .recursive = try recursive.grid(allocator),
+            .mundane = try mundane.grid(allocator),
         };
     }
 
@@ -119,17 +113,32 @@ const Rooms = struct {
 
     fn parse(allocator: Allocator, input: *std.Io.Reader) !Rooms {
         var rooms: std.ArrayList(Room) = .empty;
+        errdefer {
+            for (rooms.items) |*r| r.deinit(allocator);
+            rooms.deinit(allocator);
+        }
+        var size: ?usize = null;
         while (input.peekByte()) |b| {
             if (b == '\n')
                 try input.discardAll(1)
             else if (b != 'R')
                 return error.InvalidFormat;
             try rooms.append(allocator, try .parse(allocator, input));
+            const new_room = rooms.last().?;
+
+            if (size) |s| {
+                if (s != new_room.recursive.count()) return error.UnevenSize;
+                if (new_room.mundane.count() != new_room.recursive.count()) return error.UnevenSize;
+            } else {
+                size = new_room.mundane.count();
+                if (new_room.mundane.count() != new_room.recursive.count()) return error.UnevenSize;
+            }
         } else |err| {
             if (err != error.EndOfStream) {
                 return error.ReadFailed;
             }
         }
+
         return .{
             .rooms = try rooms.toOwnedSlice(allocator),
         };
@@ -183,81 +192,77 @@ const RoomDistance = struct {
     fn bfsFrom(
         allocator: Allocator,
         room: *const Room,
-        start: Coord,
-        targets: []const struct { coord: Coord, out: *?usize },
+        start: usize,
+        targets: []const struct { index: usize, out: *?usize },
     ) !void {
         const State = struct {
             distance: usize,
-            coord: Coord,
+            position_index: usize,
         };
         var states: std.ArrayList(State) = .empty;
         defer states.deinit(allocator);
 
-        var visited: std.AutoHashMapUnmanaged(Coord, void) = .empty;
+        var visited: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, room.mundane.count());
         defer visited.deinit(allocator);
 
         try states.append(allocator, .{
             .distance = 0,
-            .coord = start,
+            .position_index = start,
         });
         var head: usize = 0;
         while (head < states.items.len) : (head += 1) {
             const s = states.items[head];
-            if ((try visited.getOrPut(allocator, s.coord)).found_existing)
-                continue;
-            if (room.mundane.get(s.coord)) |m| {
+            if (visited.isSet(s.position_index)) continue;
+            visited.set(s.position_index);
+
+            if (room.mundane.getAt(s.position_index)) |m| {
                 if (m == .wall) continue;
             } else {
                 continue;
             }
 
             for (targets) |target| {
-                if (std.meta.eql(s.coord, target.coord)) {
+                if (s.position_index == target.index) {
                     target.out.* = s.distance;
-                    continue;
                 }
             }
             const new_distance = s.distance + 1;
-            try states.appendSlice(allocator, &.{
-                .{ .coord = .{ .x = s.coord.x + 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x - 1, .y = s.coord.y }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y + 1 }, .distance = new_distance },
-                .{ .coord = .{ .x = s.coord.x, .y = s.coord.y - 1 }, .distance = new_distance },
-            });
+
+            for (0..4) |d_i| {
+                const dir: grid.Direction = @fromBackingInt(@intCast(d_i));
+                if (room.mundane.neighbourIndex(s.position_index, dir)) |n| {
+                    try states.append(allocator, .{ .position_index = n, .distance = new_distance });
+                }
+            }
         }
     }
 
     fn calculate(room: *const Room, allocator: Allocator) !@This() {
-        var i: isize = 0;
-        while (room.mundane.get(.{ .x = 0, .y = i }) != .floor) : (i += 1) {}
+        var i: usize = 0;
+        while (room.mundane.get(0, i) != .floor) : (i += 1) {}
 
         const end_index = i * 2;
 
-        const left_opening: Coord = .{ .x = 0, .y = i };
-        const right_opening: Coord = .{ .x = end_index, .y = i };
-        const up_opening: Coord = .{ .x = i, .y = 0 };
-        const down_opening: Coord = .{ .x = i, .y = end_index };
-
-        if (room.mundane.get(left_opening) != .floor) return error.InvalidRoom;
-        if (room.mundane.get(right_opening) != .floor) return error.InvalidRoom;
-        if (room.mundane.get(up_opening) != .floor) return error.InvalidRoom;
-        if (room.mundane.get(down_opening) != .floor) return error.InvalidRoom;
+        const left_opening: usize = room.mundane.index(0, i) orelse return error.InvalidRoom;
+        const right_opening: usize = room.mundane.index(end_index, i) orelse return error.InvalidRoom;
+        const up_opening: usize = room.mundane.index(i, 0) orelse return error.InvalidRoom;
+        const down_opening: usize = room.mundane.index(i, end_index) orelse return error.InvalidRoom;
 
         var distances: @This() = .{};
 
         try bfsFrom(allocator, room, left_opening, &.{
-            .{ .coord = up_opening, .out = &distances.left_up },
-            .{ .coord = down_opening, .out = &distances.left_down },
-            .{ .coord = right_opening, .out = &distances.left_right },
+            .{ .index = up_opening, .out = &distances.left_up },
+            .{ .index = down_opening, .out = &distances.left_down },
+            .{ .index = right_opening, .out = &distances.left_right },
         });
 
         try bfsFrom(allocator, room, up_opening, &.{
-            .{ .coord = right_opening, .out = &distances.up_right },
-            .{ .coord = down_opening, .out = &distances.up_down },
+            .{ .index = right_opening, .out = &distances.up_right },
+            .{ .index = down_opening, .out = &distances.up_down },
         });
 
         try bfsFrom(allocator, room, right_opening, &.{
-            .{ .coord = down_opening, .out = &distances.right_down },
+            .{ .index = down_opening, .out = &distances.right_down },
         });
 
         return distances;
@@ -299,14 +304,12 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
     defer rooms.deinit(allocator);
 
     var costs: RoomDistances = try .fromRooms(&rooms, allocator);
-    var width: usize = 0;
-
-    for (rooms.rooms[0].mundane.keys()) |k| {
-        width = @max(width, @as(usize, @intCast(k.x + 1)));
-    }
+    if (rooms.rooms.len == 0) return error.NoRooms;
+    const first_room = rooms.rooms[0];
+    const width: usize = first_room.mundane.width;
 
     const State = struct {
-        coord: Coord,
+        index: usize,
         cost: usize,
         entry: Direction,
 
@@ -318,7 +321,8 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
     const start_dirs = [_]Direction{ .left, .up, .right };
     var queue: std.PriorityQueue(State, void, State.compare) = .initContext({});
     defer queue.deinit(allocator);
-    var visited: std.AutoHashMapUnmanaged(Coord, [4]bool) = .empty;
+
+    var visited: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, first_room.mundane.count() * 4);
     defer visited.deinit(allocator);
 
     for (0..9) |_| {
@@ -327,32 +331,36 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
         for (rooms.rooms) |r| {
             var room_dist: RoomDistance = .{};
             for (start_dirs) |start_dir| {
-                visited.clearRetainingCapacity();
+                visited.unsetAll();
 
                 // only works because of special input, every recursive level can only enter/exit from middle
                 const idx = width / 2;
-                const coord: Coord = switch (start_dir) {
-                    .left => .{ .x = 0, .y = @intCast(idx) },
-                    .up => .{ .x = @intCast(idx), .y = 0 },
-                    .right => .{ .x = @intCast(width - 1), .y = @intCast(idx) },
+                const maybe_index: ?usize = switch (start_dir) {
+                    .left => r.recursive.index(0, idx),
+                    .up => r.recursive.index(idx, 0),
+                    .right => r.recursive.index(width - 1, idx),
                     .down => unreachable,
                 };
+                if (maybe_index == null) return error.InvalidRecursive;
+                const index = maybe_index.?;
                 try queue.push(allocator, .{
-                    .coord = coord,
+                    .index = index,
                     .cost = 0,
                     .entry = start_dir,
                 });
 
                 // dijkstra
                 while (queue.pop()) |state| {
-                    const visited_state = try visited.getOrPutValue(allocator, state.coord, @splat(false));
-                    if (visited_state.value_ptr[state.entry.idx()]) continue;
-                    visited_state.value_ptr[state.entry.idx()] = true;
+                    const visited_index = state.index * 4 + @backingInt(state.entry);
+                    if (visited.isSet(visited_index)) continue;
+                    visited.set(visited_index);
 
-                    const id = r.recursive.get(state.coord) orelse unreachable;
+                    const id = r.recursive.getAt(state.index) orelse unreachable;
                     const cost = costs.get(id);
 
-                    if (state.coord.x == width - 1) {
+                    const coord = r.recursive.coord(state.index).?;
+
+                    if (coord.x == width - 1) {
                         if (cost.get(state.entry, .right)) |cc| {
                             switch (start_dir) {
                                 .left => updateMin(&room_dist.left_right, state.cost + cc),
@@ -361,14 +369,14 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
                             }
                         }
                     }
-                    if (state.coord.y == 0) {
+                    if (coord.y == 0) {
                         if (cost.get(state.entry, .up)) |cc| {
                             if (start_dir == .left) {
                                 updateMin(&room_dist.left_up, state.cost + cc);
                             }
                         }
                     }
-                    if (state.coord.y == width - 1) {
+                    if (coord.y == width - 1) {
                         if (cost.get(state.entry, .down)) |cc| {
                             switch (start_dir) {
                                 .left => updateMin(&room_dist.left_down, state.cost + cc),
@@ -382,22 +390,23 @@ pub fn run(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) !vo
                     for (0..4) |i| {
                         const exit_dir: Direction = @fromBackingInt(@intCast(i));
                         if (exit_dir == state.entry) continue;
-                        var c = state.coord;
-                        switch (exit_dir) {
-                            .up => c.y -= 1,
-                            .down => c.y += 1,
-                            .left => c.x -= 1,
-                            .right => c.x += 1,
-                        }
-                        if (!r.recursive.contains(c)) continue;
 
-                        const entry: Direction = exit_dir.opposite();
-                        if (cost.get(state.entry, exit_dir)) |room_cost| {
-                            try queue.push(allocator, .{
-                                .coord = c,
-                                .entry = entry,
-                                .cost = state.cost + room_cost + 1,
-                            });
+                        const next_index = switch (exit_dir) {
+                            .up => r.recursive.neighbourIndex(state.index, .up),
+                            .down => r.recursive.neighbourIndex(state.index, .down),
+                            .left => r.recursive.neighbourIndex(state.index, .left),
+                            .right => r.recursive.neighbourIndex(state.index, .right),
+                        };
+
+                        if (next_index) |n| {
+                            const entry: Direction = exit_dir.opposite();
+                            if (cost.get(state.entry, exit_dir)) |room_cost| {
+                                try queue.push(allocator, .{
+                                    .index = n,
+                                    .entry = entry,
+                                    .cost = state.cost + room_cost + 1,
+                                });
+                            }
                         }
                     }
                 }

@@ -434,8 +434,6 @@ fn runExample(allocator: Allocator, input: *std.Io.Reader, solution: *Solution) 
 }
 
 test "example" {
-    // if (true) return error.SkipZigTest;
-
     const example_input: []const u8 =
         \\7-8
         \\6-9,8

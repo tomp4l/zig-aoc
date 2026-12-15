@@ -57,7 +57,7 @@ pub fn assertSolutionOutput(
             return error.MissingOutputPart2;
         const part2_prefix = "Part 2: ";
         try testing.expect(std.mem.startsWith(u8, part2_line, part2_prefix));
-        try testing.expectEqualStrings(expected_part2, part2_line[part1_prefix.len..]);
+        try testing.expectEqualStrings(expected_part2, part2_line[part2_prefix.len..]);
     }
 }
 

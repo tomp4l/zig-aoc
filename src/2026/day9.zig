@@ -216,6 +216,7 @@ const Board = struct {
 
     fn singularLoopOrOpen(self: *const @This(), start: usize) bool {
         var prev: ?usize = null;
+        if (start >= self.cell_grid.count()) return false;
         var current = start;
         var loop_count: usize = 0;
 
